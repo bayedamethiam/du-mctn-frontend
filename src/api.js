@@ -144,6 +144,12 @@ export const programsApi = {
   createProject: (id, d)    => api.post(`/programs/${id}/projects`, d),
   updateProject: (pid, d)   => api.put(`/programs/projects/${pid}`, d),
   deleteProject: pid        => api.delete(`/programs/projects/${pid}`),
+  // Suivi simplifié (module portfolio du backend ; 404 s'il n'est pas activé)
+  trackingReady:       ()           => api.get('/programs/tracking/ready'),
+  getTracking:         pid          => api.get(`/programs/projects/${pid}/tracking`),
+  updateTracking:      (pid, d)     => api.put(`/programs/projects/${pid}/tracking`, d),
+  updateProjectStatus: (pid, status)=> api.patch(`/programs/projects/${pid}/status`, { status }),
+  applyTemplate:       (pid, tplId) => api.post(`/programs/projects/${pid}/apply-template`, { template_id: tplId }),
 };
 
 // Diligences
