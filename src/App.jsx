@@ -3,8 +3,8 @@ import { useAuth } from './context/AuthContext.jsx';
 import Login from './pages/Login.jsx';
 import Layout from './components/Layout.jsx';
 import Dashboard    from './pages/Dashboard.jsx';
-// Chargées à la demande : Motion, Radix et dnd-kit ne pèsent que sur ces pages
-const Portefeuille  = lazy(() => import('./pages/Portefeuille.jsx'));
+import Portefeuille from './pages/Portefeuille.jsx';
+// Chargée à la demande : Motion, Radix et dnd-kit ne pèsent que sur cette page
 const Diligences    = lazy(() => import('./pages/Diligences.jsx'));
 import Partenariats from './pages/Partenariats.jsx';
 import Audiences    from './pages/Audiences.jsx';
