@@ -30,7 +30,9 @@ const resetPhases = ps => ps.map(p => ({ ...p, start_date: '', end_date: '', pro
 
 /* ── Niveaux de workflow ──────────────────────────────────────────
  * Un projet porte un workflow par niveau : { <niveau>: { current, steps[] } }. Les niveaux sont
- * déclarés dans le paramètre project_workflow_levels ; celui marqué `main` calcule l'avancement. */
+ * déclarés dans le paramètre project_workflow_levels ; celui marqué `main` est montré sur la carte.
+ * L'avancement est un pourcentage global par projet, saisi à la main. Les étapes gardent en base
+ * leurs anciens `weight` et `progress`, qui ne sont plus ni affichés ni utilisés. */
 const LEVELS_FALLBACK = [
   { key: 'preparation', label: 'Préparation' },
   { key: 'phase',       label: 'Phase du projet', main: true },
@@ -77,14 +79,14 @@ const currentStep = (workflows, key) => {
   return w?.steps?.find(s => s.key === w.current) || null;
 };
 
-/* poids en % entiers (ex: weight=70 → 70%) */
-const computeGlobal = phases =>
-  Math.round(phases.reduce((s, ph) => s + (Number(ph.progress) || 0) * (Number(ph.weight) || 0) / 100, 0));
-const sumWeights = phases => phases.reduce((s, p) => s + (Number(p.weight) || 0), 0);
+/* Avancement global : entier de 0 à 100 */
+const clampPct = v => Math.min(100, Math.max(0, parseInt(v) || 0));
 
-const isProjectLate = phases => {
+/* Étape en retard : fin prévue dépassée, étape pas encore franchie (en cours ou à venir) et projet
+ * pas encore à 100 %. currentIdx = -1 : pas d'étape en cours, rien n'est en retard. */
+const isStepLate = (step, i, currentIdx, progress) => {
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  return phases.some(ph => ph.end_date && new Date(ph.end_date) < today && ph.progress < 100);
+  return !!step.end_date && new Date(step.end_date) < today && currentIdx !== -1 && i >= currentIdx && progress < 100;
 };
 
 /* Deserialize phases depuis un projet API */
@@ -332,14 +334,14 @@ export default function Portefeuille() {
   const openCreateProj = (progId, e) => {
     e.stopPropagation();
     const workflows = parseWorkflows(null, levels, defaultWorkflows);
-    setProjForm({ name: '', description: '', budget: '', start_date: '', end_date: '', responsible: '', workflows });
+    setProjForm({ name: '', description: '', budget: '', progress: '0', start_date: '', end_date: '', responsible: '', workflows });
     setEditProj(null); setProjProgId(progId); setProjModal(true); setShowTplSave(null);
   };
   const openEditProj = (proj, progId, e) => {
     e.stopPropagation();
     setProjForm({
       name: proj.name || '', description: proj.description || '',
-      budget: String(proj.budget ?? ''),
+      budget: String(proj.budget ?? ''), progress: String(proj.progress ?? 0),
       start_date: proj.start_date || '', end_date: proj.end_date || '',
       responsible: proj.responsible || '',
       workflows: parseWorkflows(proj, levels, defaultWorkflows),
@@ -351,15 +353,11 @@ export default function Portefeuille() {
 
   const handleSaveProj = async () => {
     if (!projForm.name) return;
-    // Seul le niveau principal calcule l'avancement : lui seul doit totaliser 100 %
-    const mainSteps = projForm.workflows?.[mainKey]?.steps || [];
-    const sw = sumWeights(mainSteps);
-    if (mainSteps.length && sw !== 100 && !window.confirm(`La somme des poids du niveau « ${mainLevel(levels).label} » est de ${sw}% (au lieu de 100%). Enregistrer quand même ?`)) return;
     setSavingProj(true);
     try {
       const payload = {
         name: projForm.name, description: projForm.description,
-        budget: parseFloat(projForm.budget) || 0,
+        budget: parseFloat(projForm.budget) || 0, progress: clampPct(projForm.progress),
         start_date: projForm.start_date,
         end_date: projForm.end_date, responsible: projForm.responsible,
         workflows: JSON.stringify(projForm.workflows),
@@ -391,15 +389,13 @@ export default function Portefeuille() {
     const ps = toPhases(t.phases);
     if (!ps) return;
     const lv = levels.find(l => l.key === levelKey);
-    if (editProj && !window.confirm(`Remplacer le niveau « ${lv?.label || levelKey} » par le modèle « ${t.name} » ? L'avancement et les dates de ce niveau seront réinitialisés.`)) return;
+    if (editProj && !window.confirm(`Remplacer le niveau « ${lv?.label || levelKey} » par le modèle « ${t.name} » ? Les dates de ce niveau seront réinitialisées.`)) return;
     const fresh = resetPhases(ps);
     setLevel(levelKey, { steps: fresh, current: fresh[0]?.key || '' });
   };
   const openEditTpl = t => setTplModal({ id: t.id, name: t.name || '', description: t.description || '', level: t.level || 'phase', is_default: Number(t.is_default) === 1, phases: (toPhases(t.phases) || []).map(p => ({ ...p })) });
   const handleSaveTpl = async () => {
     if (!tplModal?.name.trim()) return;
-    const sw = sumWeights(tplModal.phases);
-    if (sw !== 100 && !window.confirm(`La somme des poids est de ${sw}% (au lieu de 100%). Enregistrer quand même ?`)) return;
     setSavingTpl(true);
     try {
       const updated = await workflowTemplatesApi.update(tplModal.id, { name: tplModal.name.trim(), description: tplModal.description, level: tplModal.level, is_default: tplModal.is_default ? 1 : 0, phases: JSON.stringify(resetPhases(tplModal.phases)) });
@@ -687,12 +683,18 @@ export default function Portefeuille() {
               <Input value={projForm.end_date} onChange={v => setProjForm(f => ({ ...f, end_date: v }))} type="date" />
             </div>
           </div>
-          <div>
-            <label style={lbl}>Chef de projet</label>
-            <Select value={projForm.responsible} onChange={v => setProjForm(f => ({ ...f, responsible: v }))} style={{ width: '100%' }}>
-              <option value="">- Non assigné -</option>
-              {teamMembers.map(m => <option key={m.id} value={m.name}>{m.name} · {m.role}</option>)}
-            </Select>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+            <div>
+              <label style={lbl}>Chef de projet</label>
+              <Select value={projForm.responsible} onChange={v => setProjForm(f => ({ ...f, responsible: v }))} style={{ width: '100%' }}>
+                <option value="">- Non assigné -</option>
+                {teamMembers.map(m => <option key={m.id} value={m.name}>{m.name} · {m.role}</option>)}
+              </Select>
+            </div>
+            <div>
+              <label style={lbl}>Avancement global (%)</label>
+              <Input value={projForm.progress} onChange={v => setProjForm(f => ({ ...f, progress: v === '' ? '' : String(clampPct(v)) }))} type="number" placeholder="0-100" />
+            </div>
           </div>
 
           {/* ── Un workflow par niveau : préparation, phase, statut… ── */}
@@ -700,18 +702,16 @@ export default function Portefeuille() {
             const wf   = projForm.workflows?.[lv.key] || { current: '', steps: [] };
             const cur  = wf.steps.find(s => s.key === wf.current);
             const pool = wfTemplates.filter(t => (t.level || 'phase') === lv.key);
-            const isMain = lv.key === mainKey;
             return (
               <div key={lv.key} style={{ borderTop: `1px solid ${T.border}`, paddingTop: 14 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
                   <div style={{ fontFamily: 'DM Sans', fontSize: 12, fontWeight: 700, color: T.text }}>{lv.label}</div>
-                  {isMain && <span style={{ fontFamily: 'DM Sans', fontSize: 10, color: T.textDim }}>niveau principal · calcule l'avancement du projet</span>}
                   {cur && (
                     <span style={{ marginLeft: 'auto', fontFamily: 'DM Sans', fontSize: 11, fontWeight: 700, color: cur.color || T.teal,
                       background: alpha(cur.color || T.teal, 14), borderRadius: 5, padding: '2px 9px' }}>{cur.label}</span>
                   )}
                 </div>
-                <PhaseEditor phases={wf.steps} status={wf.current} isMain={isMain}
+                <PhaseEditor phases={wf.steps} status={wf.current} progress={clampPct(projForm.progress)}
                   onChange={ps => setLevel(lv.key, { steps: ps })}
                   onStatus={st => setLevel(lv.key, { current: st })}
                   onPhasesAndStatus={(ps, st) => setLevel(lv.key, { steps: ps, current: st })}>
@@ -771,7 +771,7 @@ export default function Portefeuille() {
               Modèle par défaut du niveau <span style={{ fontSize: 11, color: T.textDim }}>(appliqué aux nouveaux projets)</span>
             </label>
             <div style={{ borderTop: `1px solid ${T.border}`, paddingTop: 14 }}>
-              <PhaseEditor phases={tplModal.phases} isMain={tplModal.level === mainKey}
+              <PhaseEditor phases={tplModal.phases}
                 onChange={ps => setTplModal(t => ({ ...t, phases: ps }))} />
             </div>
           </div>
@@ -917,15 +917,12 @@ function LevelTemplates({ level, templates, perms, saving, nameOpen, nameValue, 
   );
 }
 
-/* ── Éditeur d'un niveau (projet : avec valeur courante, avancement et dates ; modèle : structure seule)
- * isMain : seul le niveau principal calcule l'avancement du projet, donc seul lui exige 100 % de poids. */
-function PhaseEditor({ phases, status, onChange, onStatus, onPhasesAndStatus, isMain = true, children }) {
+/* ── Éditeur d'un niveau (projet : avec valeur courante et dates ; modèle : structure seule)
+ * progress : avancement global du projet, pour ne plus signaler de retard à 100 %. */
+function PhaseEditor({ phases, status, progress = 0, onChange, onStatus, onPhasesAndStatus, children }) {
   const projectMode = !!onStatus;
   const [expanded, setExpanded] = useState({});
   const activeIdx = projectMode ? phases.findIndex(p => p.key === status) : -1;
-  const global    = computeGlobal(phases);
-  const sumW      = sumWeights(phases);
-  const numIn     = v => Math.min(100, Math.max(0, parseInt(v) || 0));
 
   const setPhase = (i, field, val) => onChange(phases.map((p, j) => j === i ? { ...p, [field]: val } : p));
   const activate = i => {
@@ -949,43 +946,25 @@ function PhaseEditor({ phases, status, onChange, onStatus, onPhasesAndStatus, is
   };
 
   const iconBtn = { background: 'none', border: 'none', color: T.textDim, cursor: 'pointer', lineHeight: 0, padding: 2 };
-  const weightIn = (ph, i, color) => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-      <input type="number" min={0} max={100} value={ph.weight} title="Poids"
-        onChange={e => setPhase(i, 'weight', numIn(e.target.value))}
-        style={{ width: 44, background: T.field, border: `1px solid ${alpha(color, 27)}`, borderRadius: 5, padding: '3px 4px', color, fontSize: 11, fontWeight: 700, fontFamily: 'DM Sans', textAlign: 'center', outline: 'none' }} />
-      <span style={{ fontSize: 10, color: T.textDim, fontFamily: 'DM Sans' }}>%</span>
-    </div>
-  );
 
   return (
     <div>
       {/* En-tête */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
         <div style={{ fontSize: 11, color: T.textDim, fontFamily: 'DM Sans', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 1 }}>Workflow</div>
-        <div title={isMain ? 'Les poids de ce niveau calculent l\'avancement du projet' : 'Poids indicatifs : seul le niveau principal calcule l\'avancement'}
-          style={{ fontSize: 11, fontFamily: 'DM Sans', fontWeight: 700, color: sumW === 100 ? '#10b981' : (isMain ? '#f59e0b' : T.textDim) }}>
-          Σ {sumW}% {sumW === 100 ? '✓' : isMain ? '⚠' : ''}
-        </div>
-        {projectMode && isMain && <div style={{ fontFamily: 'DM Sans', fontSize: 12, fontWeight: 700, color: '#06b6d4' }}>{global}% global</div>}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
           <button onClick={addPhase} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'DM Sans', fontSize: 11, fontWeight: 600, padding: '4px 10px', borderRadius: 6, border: `1px solid ${T.border}`, background: 'transparent', color: T.textMuted, cursor: 'pointer' }}>
             <Plus size={11} /> Phase
           </button>
         </div>
       </div>
-      {isMain && sumW !== 100 && phases.length > 0 && (
-        <div style={{ fontFamily: 'DM Sans', fontSize: 11, color: '#f59e0b', marginBottom: 10 }}>
-          ⚠ La somme des poids doit être égale à 100 % (actuellement {sumW} %).
-        </div>
-      )}
       {children}
 
       {phases.map((ph, i) => {
         const active = projectMode && i === activeIdx;
         const done   = projectMode && !active && (activeIdx === -1 || i < activeIdx);
         const open   = active || !!expanded[ph.key];
-        const late   = projectMode && ph.end_date && new Date(ph.end_date) < new Date() && ph.progress < 100;
+        const late   = projectMode && isStepLate(ph, i, activeIdx, progress);
         const color  = ph.color || '#06b6d4';
         const box = active
           ? { marginBottom: 10, padding: '12px 14px', borderRadius: 8, background: `${alpha(color, 20)}`, border: `2px solid ${alpha(color, 31)}` }
@@ -1003,7 +982,6 @@ function PhaseEditor({ phases, status, onChange, onStatus, onPhasesAndStatus, is
                   : <div style={{ width: 9, height: 9, borderRadius: '50%', background: color, opacity: 0.35, flexShrink: 0 }} />}
               <input value={ph.label} onChange={e => setPhase(i, 'label', e.target.value)} placeholder="Nom de la phase"
                 style={{ flex: 1, minWidth: 0, background: 'transparent', border: 'none', outline: 'none', fontFamily: 'DM Sans', fontSize: active ? 13 : 12, fontWeight: 700, color: done || active ? color : T.textMuted }} />
-              {weightIn(ph, i, active || done ? color : T.textMuted)}
               <input type="color" value={color} onChange={e => setPhase(i, 'color', e.target.value)} title="Couleur"
                 style={{ width: 18, height: 18, borderRadius: '50%', border: 'none', cursor: 'pointer', padding: 0 }} />
               {projectMode && (active
@@ -1013,11 +991,10 @@ function PhaseEditor({ phases, status, onChange, onStatus, onPhasesAndStatus, is
                     activer
                   </button>)}
               {late && <span style={{ fontSize: 10, color: '#ef4444', fontWeight: 700, fontFamily: 'DM Sans' }}>⚠</span>}
-              {projectMode && <div style={{ fontSize: active ? 15 : 12, fontWeight: active ? 800 : 700, color: ph.progress === 100 ? '#10b981' : (done || active ? color : T.textDim), fontFamily: 'DM Sans', minWidth: 30, textAlign: 'right' }}>{ph.progress || 0}%</div>}
               <button onClick={() => move(i, -1)} disabled={i === 0} title="Monter" style={{ ...iconBtn, opacity: i === 0 ? 0.3 : 1 }}><ChevronUp size={11} /></button>
               <button onClick={() => move(i, 1)} disabled={i === phases.length - 1} title="Descendre" style={{ ...iconBtn, opacity: i === phases.length - 1 ? 0.3 : 1 }}><ChevronDown size={11} /></button>
               {projectMode && !active && (
-                <button onClick={() => setExpanded(x => ({ ...x, [ph.key]: !x[ph.key] }))} title="Avancement et dates"
+                <button onClick={() => setExpanded(x => ({ ...x, [ph.key]: !x[ph.key] }))} title="Dates"
                   style={{ ...iconBtn, fontSize: 10, fontFamily: 'DM Sans', lineHeight: 1, padding: '1px 4px' }}>
                   {open ? 'fermer' : 'détails'}
                 </button>
@@ -1030,16 +1007,7 @@ function PhaseEditor({ phases, status, onChange, onStatus, onPhasesAndStatus, is
 
             {projectMode && open && (
               <div style={{ marginTop: 10 }}>
-                {/* Barre cliquable */}
-                <div style={{ height: 8, background: T.track, borderRadius: 4, marginBottom: 10, cursor: 'pointer' }}
-                  onClick={e => {
-                    const r = e.currentTarget.getBoundingClientRect();
-                    setPhase(i, 'progress', numIn(Math.round(((e.clientX - r.left) / r.width) * 100)));
-                  }}>
-                  <div style={{ width: `${ph.progress || 0}%`, height: '100%', background: `linear-gradient(90deg,${alpha(color, 60)},${color})`, borderRadius: 4, transition: 'width .12s' }} />
-                </div>
-                {/* Dates + % */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8, alignItems: 'end' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'end' }}>
                   <div>
                     <label style={{ fontFamily: 'DM Sans', fontSize: 10, color: T.textDim, display: 'block', marginBottom: 3 }}>Début</label>
                     <Input value={ph.start_date || ''} onChange={v => setPhase(i, 'start_date', v)} type="date" />
@@ -1048,19 +1016,7 @@ function PhaseEditor({ phases, status, onChange, onStatus, onPhasesAndStatus, is
                     <label style={{ fontFamily: 'DM Sans', fontSize: 10, color: T.textDim, display: 'block', marginBottom: 3 }}>Fin prévue {late && <span style={{ color: '#ef4444' }}>⚠ dépassée</span>}</label>
                     <Input value={ph.end_date || ''} onChange={v => setPhase(i, 'end_date', v)} type="date" />
                   </div>
-                  <input type="number" min={0} max={100} value={ph.progress || 0}
-                    onChange={e => setPhase(i, 'progress', numIn(e.target.value))}
-                    style={{ width: 58, background: T.field, border: `1px solid ${alpha(color, 33)}`, borderRadius: 6, padding: '8px 6px', color, fontSize: 14, fontWeight: 800, fontFamily: 'DM Sans', textAlign: 'center', outline: 'none' }} />
                 </div>
-                {/* Bouton phase suivante si 100% */}
-                {active && ph.progress === 100 && i < phases.length - 1 && (
-                  <button onClick={() => activate(i + 1)}
-                    style={{ marginTop: 10, width: '100%', padding: '7px', borderRadius: 6, border: 'none', cursor: 'pointer', fontFamily: 'DM Sans', fontSize: 12, fontWeight: 700,
-                      background: `linear-gradient(90deg,${alpha(color, 15)},${phases[i+1].color}25)`, color: phases[i+1].color,
-                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                    ✓ Démarrer « {phases[i+1].label} » →
-                  </button>
-                )}
               </div>
             )}
           </div>
@@ -1158,7 +1114,7 @@ function ProgramCard({ prog, open, onToggle, projs, loadingProj, perms, currency
                     const phIdx    = phases.findIndex(p => p.key === workflows[mainKey]?.current);
                     const activePh = phases[phIdx];
                     const closed   = closedStatuses.includes(proj.status);
-                    const late     = !closed && isProjectLate(phases);
+                    const late     = !closed && phases.some((ph, i) => isStepLate(ph, i, phIdx, proj.progress || 0));
                     const stLabel  = activePh?.label || (closed ? ref.label('project_status', proj.status) : proj.status);
                     const pct = proj.progress || 0;
                     const pc  = activePh?.color || '#06b6d4';
@@ -1187,7 +1143,7 @@ function ProgramCard({ prog, open, onToggle, projs, loadingProj, perms, currency
                                   return (
                                     <div key={ph.key || i} style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                                       {i > 0 && <div style={{ width: 10, height: 1, background: done ? `${alpha(ph.color, 38)}` : T.border }} />}
-                                      <div title={`${ph.label} : ${ph.progress}%`} style={{
+                                      <div title={ph.label} style={{
                                         width: active ? 8 : 6, height: active ? 8 : 6, borderRadius: '50%', flexShrink: 0,
                                         background: done || active ? ph.color : T.border,
                                         opacity: done || active ? 1 : 0.3,
@@ -1201,14 +1157,6 @@ function ProgramCard({ prog, open, onToggle, projs, loadingProj, perms, currency
                                 </div>
                                 {late && <span style={{ fontSize: 9, color: '#ef4444', fontWeight: 700, fontFamily: 'DM Sans', marginLeft: 4 }}>⚠ retard</span>}
                               </div>
-                              {activePh && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                  <div style={{ flex: 1, height: 3, background: T.track, borderRadius: 2, overflow: 'hidden' }}>
-                                    <div style={{ width: `${activePh.progress}%`, height: '100%', background: late ? '#ef4444' : activePh.color, borderRadius: 2, transition: 'width .3s' }} />
-                                  </div>
-                                  <div style={{ fontSize: 9, fontWeight: 700, color: late ? '#ef4444' : activePh.color, fontFamily: 'DM Sans', minWidth: 24, textAlign: 'right' }}>{activePh.progress}%</div>
-                                </div>
-                              )}
                             </div>
 
                             <div style={{ marginTop: 7, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1242,7 +1190,7 @@ function ProgramCard({ prog, open, onToggle, projs, loadingProj, perms, currency
                             </div>
                           </div>
 
-                          {/* Cercle % global pondéré */}
+                          {/* Avancement global saisi */}
                           <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                             <CircleProgress pct={pct} color={pc} size={40} />
                             <div style={{ fontSize: 10, fontWeight: 700, color: T.textMuted, marginTop: -24, textAlign: 'center', fontFamily: 'DM Sans' }}>{pct}%</div>

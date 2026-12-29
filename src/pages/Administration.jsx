@@ -905,7 +905,7 @@ function SettingsTab() {
                 </Field>
                 {k === 'project_workflow_levels' && (
                   <div style={{ fontFamily: 'DM Sans', fontSize: 11, color: T.textDim, marginTop: 6 }}>
-                    Un workflow par niveau sur la fiche projet. Le niveau portant <code>"main": true</code> calcule l'avancement du projet ;
+                    Un workflow par niveau sur la fiche projet. Le niveau portant <code>"main": true</code> est celui affiché sur la carte du projet ;
                     le niveau de clé <code>status</code> alimente le statut utilisé par le tableau de bord. Les modèles de chaque niveau se gèrent depuis la fiche projet.
                   </div>
                 )}
