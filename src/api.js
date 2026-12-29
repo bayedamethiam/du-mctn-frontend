@@ -108,8 +108,10 @@ export const authApi = {
   forgotPassword: email             => request('POST', '/auth/forgot-password', { email }),
   resetPassword:  (token, password) => request('POST', '/auth/reset-password', { token, password }),
   // Double authentification
-  mfaSetup:                ()               => request('POST', '/auth/mfa/setup'),
-  mfaEnable:               code             => request('POST', '/auth/mfa/enable', { code }),
+  mfaStatus:               ()               => request('GET',  '/auth/mfa/status'),
+  // 2FA déjà active (changer de téléphone) : { password, code } exigés ; la réponse porte change_token
+  mfaSetup:                confirm          => request('POST', '/auth/mfa/setup', confirm),
+  mfaEnable:               (code, changeToken) => request('POST', '/auth/mfa/enable', { code, change_token: changeToken }),
   mfaDisable:              (password, code) => request('POST', '/auth/mfa/disable', { password, code }),
   regenerateRecoveryCodes: code             => request('POST', '/auth/mfa/recovery-codes', { code }),
   // Sessions

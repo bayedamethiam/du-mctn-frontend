@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { User, Shield, MonitorSmartphone, Copy, Check, ShieldCheck, ShieldOff, RefreshCw, LogOut } from 'lucide-react';
+import { User, Shield, MonitorSmartphone, Copy, Check, ShieldCheck, ShieldOff, RefreshCw, LogOut, Smartphone } from 'lucide-react';
 import { authApi, usersApi } from '../api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useRefData } from '../context/RefContext.jsx';
@@ -108,9 +108,10 @@ function RecoveryCodes({ codes, onAck }) {
   );
 }
 
-/* ── Activation de la 2FA : QR code → code de confirmation → codes de secours ── */
-function MfaSetupFlow({ onEnabled, onCancel, autoStart = false }) {
-  const [setup, setSetup]     = useState(null);
+/* ── Activation de la 2FA : QR code → code de confirmation → codes de secours ──
+ * initial : configuration déjà obtenue (changement de téléphone, après confirmation de l'identité). */
+function MfaSetupFlow({ onEnabled, onCancel, autoStart = false, initial = null }) {
+  const [setup, setSetup]     = useState(initial);
   const [code, setCode]       = useState('');
   const [error, setError]     = useState('');
   const [loading, setLoading] = useState(false);
@@ -129,7 +130,7 @@ function MfaSetupFlow({ onEnabled, onCancel, autoStart = false }) {
   const enable = async () => {
     if (!/^\d{6}$/.test(code)) return setError('Saisissez le code à 6 chiffres affiché par l\'application');
     setError(''); setLoading(true);
-    try { const r = await authApi.mfaEnable(code); onEnabled(r.recovery_codes || []); }
+    try { const r = await authApi.mfaEnable(code, setup.change_token); onEnabled(r.recovery_codes || []); }
     catch (e) { setError(e.message); setLoading(false); }
   };
 
@@ -147,6 +148,7 @@ function MfaSetupFlow({ onEnabled, onCancel, autoStart = false }) {
   return (
     <div>
       <ErrorBanner error={error} onDismiss={() => setError('')} />
+      {initial && <p style={{ ...txt, fontSize: 12, marginBottom: 12 }}>Scannez ce QR code avec le nouveau téléphone. L'ancien reste valable tant que vous n'avez pas confirmé.</p>}
       <ol style={{ ...txt, fontSize: 12, paddingLeft: 18, margin: '0 0 14px', display: 'grid', gap: 4 }}>
         <li>Installez une application d'authentification (Microsoft Authenticator, Google Authenticator, FreeOTP…).</li>
         <li>Scannez le QR code ou saisissez la clé manuellement.</li>
@@ -163,7 +165,7 @@ function MfaSetupFlow({ onEnabled, onCancel, autoStart = false }) {
       <label style={lbl}>Code de vérification</label>
       <div style={{ display: 'flex', gap: 10 }}>
         <div style={{ flex: 1 }}>{codeInput(code, v => setCode(v.replace(/\D/g, '').slice(0, 6)), { numeric: true })}</div>
-        <Btn onClick={enable} disabled={loading}>{loading ? <Spinner size={14} color={T.onAccent} /> : 'Activer'}</Btn>
+        <Btn onClick={enable} disabled={loading}>{loading ? <Spinner size={14} color={T.onAccent} /> : initial ? 'Confirmer' : 'Activer'}</Btn>
       </div>
       {onCancel && <div style={{ marginTop: 10 }}><Btn size="sm" variant="outline" color={T.textMuted} onClick={onCancel}>Annuler</Btn></div>}
     </div>
@@ -174,8 +176,10 @@ function MfaSetupFlow({ onEnabled, onCancel, autoStart = false }) {
 function MfaSection() {
   const { user, refreshUser } = useAuth();
   const ref = useRefData();
-  const [mode, setMode]     = useState('idle');   // idle | setup | codes | regen | disable
+  const [mode, setMode]     = useState('idle');   // idle | setup | confirm | change | codes | regen | disable
   const [codes, setCodes]   = useState([]);
+  const [change, setChange] = useState(null);     // configuration du nouveau téléphone
+  const [left, setLeft]     = useState(null);     // codes de secours restants
   const [form, setForm]     = useState({ password: '', code: '' });
   const [error, setError]   = useState('');
   const [info, setInfo]     = useState('');
@@ -185,11 +189,23 @@ function MfaSection() {
   const mandatory     = requiredRoles.includes(user?.role);
   const enabled       = !!Number(user?.mfa_enabled);
 
+  useEffect(() => {
+    if (enabled && mode === 'idle') authApi.mfaStatus().then(s => setLeft(s.recovery_codes_left)).catch(() => setLeft(null));
+  }, [enabled, mode]);
+
   const reset = m => { setMode(m); setForm({ password: '', code: '' }); setError(''); setInfo(''); };
 
   const regen = async () => {
     setError(''); setSaving(true);
     try { const r = await authApi.regenerateRecoveryCodes(form.code); setCodes(r.recovery_codes || []); setMode('codes'); }
+    catch (e) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+
+  /* Identité confirmée (mot de passe + code) : QR code du nouveau téléphone */
+  const confirmChange = async () => {
+    setError(''); setSaving(true);
+    try { setChange(await authApi.mfaSetup({ password: form.password, code: form.code })); reset('change'); }
     catch (e) { setError(e.message); }
     finally { setSaving(false); }
   };
@@ -212,6 +228,11 @@ function MfaSection() {
 
       {mode === 'codes' && <RecoveryCodes codes={codes} onAck={() => reset('idle')} />}
 
+      {mode === 'change' && (
+        <MfaSetupFlow initial={change} onCancel={() => { setChange(null); reset('idle'); }}
+          onEnabled={list => { setChange(null); setCodes(list); setMode('codes'); setInfo('Nouveau téléphone associé. Vos autres sessions ont été fermées.'); }} />
+      )}
+
       {mode === 'setup' && (
         <MfaSetupFlow autoStart onCancel={() => reset('idle')}
           onEnabled={async list => { setCodes(list); setMode('codes'); await refreshUser().catch(() => {}); }} />
@@ -230,7 +251,13 @@ function MfaSection() {
       {mode === 'idle' && enabled && (
         <div>
           <p style={{ ...txt, fontSize: 12, marginBottom: 12 }}>Un code de votre application d'authentification est demandé à chaque connexion.</p>
+          {left !== null && (
+            <p style={{ ...txt, fontSize: 12, marginBottom: 12, color: left <= 3 ? T.warning : T.textMuted }}>
+              Codes de secours restants : {left}{left <= 3 ? '. Générez-en de nouveaux : chaque code ne sert qu\'une fois.' : ''}
+            </p>
+          )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <Btn size="sm" variant="ghost" onClick={() => reset('confirm')}><Smartphone size={12} /> Changer de téléphone</Btn>
             <Btn size="sm" variant="ghost" onClick={() => reset('regen')}><RefreshCw size={12} /> Régénérer les codes de secours</Btn>
             {!mandatory && <Btn size="sm" variant="ghost" color={T.danger} onClick={() => reset('disable')}><ShieldOff size={12} /> Désactiver</Btn>}
           </div>
@@ -238,9 +265,23 @@ function MfaSection() {
         </div>
       )}
 
+      {mode === 'confirm' && (
+        <div style={{ display: 'grid', gap: 10 }}>
+          <p style={{ ...txt, fontSize: 12 }}>Confirmez votre identité avec votre mot de passe et un code de votre application actuelle, ou un code de secours.</p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div><label style={lbl}>Mot de passe</label><Input type="password" value={form.password} onChange={v => setForm(p => ({ ...p, password: v }))} /></div>
+            <div><label style={lbl}>Code</label>{codeInput(form.code, v => setForm(p => ({ ...p, code: v })), { placeholder: 'XXXX-XXXX' })}</div>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <Btn size="sm" variant="outline" color={T.textMuted} onClick={() => reset('idle')}>Annuler</Btn>
+            <Btn size="sm" onClick={confirmChange} disabled={saving || !form.password || !form.code}>{saving ? <Spinner size={12} color={T.onAccent} /> : 'Continuer'}</Btn>
+          </div>
+        </div>
+      )}
+
       {mode === 'regen' && (
         <div style={{ display: 'grid', gap: 10 }}>
-          <p style={{ ...txt, fontSize: 12 }}>Les anciens codes de secours seront invalidés. Confirmez avec un code de votre application.</p>
+          <p style={{ ...txt, fontSize: 12 }}>Les anciens codes de secours seront invalidés. Confirmez avec un code de votre application ou un code de secours.</p>
           <div><label style={lbl}>Code de vérification</label>{codeInput(form.code, v => setForm(p => ({ ...p, code: v })), { placeholder: '000000 ou XXXX-XXXX' })}</div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <Btn size="sm" variant="outline" color={T.textMuted} onClick={() => reset('idle')}>Annuler</Btn>

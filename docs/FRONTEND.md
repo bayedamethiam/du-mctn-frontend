@@ -516,6 +516,8 @@ Points d'attention :
 
 - l'activation de la 2FA est protégée par un garde `started.current` pour ne pas générer deux secrets lors du double montage de `React.StrictMode` ;
 - les codes de secours ne sont affichés qu'une fois, avec un bouton de copie et un accusé de lecture ;
+- « Changer de téléphone » (2FA active) : mot de passe et code (application ou secours), puis QR code du nouveau téléphone ; l'ancien reste valable jusqu'à la confirmation, qui ferme les autres sessions et renouvelle les codes de secours. Le `change_token` reçu avec le QR code reste en mémoire et accompagne la confirmation ;
+- les codes de secours restants sont affichés, en alerte à partir de 3 ;
 - la 2FA n'est pas désactivable si le rôle figure dans `mfa_required_roles` ;
 - la session courante est repérée par le champ `current` renvoyé par `GET /auth/sessions` et ne peut pas être révoquée depuis cette liste.
 
