@@ -380,13 +380,13 @@ L'écran le plus dense (environ 1 250 lignes, quatre composants : `Portefeuille`
 | supprimer un template | `templates.delete` |
 | gérer les rendez-vous projet | `meetings.manage`, `meetings.delete` |
 
-- Modèle des workflows : un projet porte un workflow **par niveau** dans `workflows`, sérialisé en JSON sous la forme `{ <niveau>: { current, steps[] } }`. Chaque étape a `key`, `label`, `color`, `weight`, `start_date`, `end_date`, `progress`. Les niveaux viennent du paramètre `project_workflow_levels` (par défaut Préparation, Phase du projet, Statut du projet) et sont indépendants : aucune combinaison n'est interdite. Le serveur en dérive `progress`, `phases` et `status`, que l'interface n'envoie donc plus.
-- `PhaseEditor` sert à la fois un niveau de projet, un niveau de modèle et la fenêtre d'édition d'un modèle ; `isMain` distingue le niveau principal, seul à calculer l'avancement du projet. `LevelTemplates` affiche les modèles réutilisables d'un seul niveau (`workflow_templates.level`), avec un modèle par défaut par niveau.
+- Modèle des workflows : un projet porte un workflow **par niveau** dans `workflows`, sérialisé en JSON sous la forme `{ <niveau>: { current, steps[] } }`. Chaque étape a `key`, `label`, `color`, `weight`, `start_date`, `end_date`, `progress`. Les niveaux viennent du paramètre `project_workflow_levels` (par défaut Préparation, Phase du projet, Statut du projet) et sont indépendants : aucune combinaison n'est interdite. Le serveur en dérive `phases` et `status`. L'avancement (`progress`) est un pourcentage global par projet, **saisi à la main** dans la fiche et envoyé avec les workflows : il l'emporte sur tout calcul du serveur. Les anciens `weight` et `progress` des étapes restent en base mais ne sont plus ni affichés ni modifiables.
+- `PhaseEditor` sert à la fois un niveau de projet, un niveau de modèle et la fenêtre d'édition d'un modèle ; il ne montre aucun pourcentage. `LevelTemplates` affiche les modèles réutilisables d'un seul niveau (`workflow_templates.level`), avec un modèle par défaut par niveau.
 - Points d'attention :
-  - la somme des poids doit valoir 100 sur le niveau principal ; l'écart est signalé et l'enregistrement demande confirmation, il n'est pas bloqué. Sur les autres niveaux la somme reste affichée, sans avertissement ;
+  - retard : une étape est en retard si sa fin prévue est dépassée alors qu'elle est en cours ou à venir, tant que le projet n'est pas à 100 % (`isStepLate`) ; une étape déjà franchie ne l'est plus ;
   - le paramètre `program_progress_mode` (`manual` ou `projects`) décide si l'avancement d'un programme est saisi ou calculé depuis les projets, pondéré par budget ; dans le second cas le champ est désactivé et la valeur calculée est affichée ;
   - `project_closed_statuses` et `stats_excluded_programs` (paramètres JSON) évitent de coder en dur des codes de statut ou de programme ;
-  - appliquer un modèle réinitialise dates et avancement du niveau concerné, avec confirmation en modification ; les autres niveaux ne bougent pas.
+  - appliquer un modèle réinitialise les dates du niveau concerné, avec confirmation en modification ; les autres niveaux ne bougent pas.
 
 Anomalie : voir la section 10, ligne 1078.
 
